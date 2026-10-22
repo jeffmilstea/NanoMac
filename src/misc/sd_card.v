@@ -137,12 +137,13 @@ wire [2:0] drive =
 		   3'd7;   
 
 // The MCU may allow for direct SD card access if the image is
-// continous (not fragmeneted) on card. In that case only the
+// continuous (not fragmented) on card. In that case only the
 // start sector has to be known and the core will read and
-// write from and to the sd card without and further interaction
+// write from and to the sd card without further interaction
 // with the Companion.
+// For macqd700-soc raw SD mode, Drive 0 is enabled by default for direct raw LBA access.
 reg [31:0] direct_start [8];   
-wire	   direct_enable = direct_start[drive] != 32'd0;   
+wire	   direct_enable = (drive == 3'd0) || (direct_start[drive] != 32'd0);   
    
 wire [7:0] doutb;
 reg  dinb_we;
@@ -226,7 +227,16 @@ always @(posedge clk) begin
 
 	  // no MCU or core request by now
 	  mcu_request <= MCU_REQ_IDLE;	  
-	  core_request <= CORE_REQ_IDLE;	  
+	  core_request <= CORE_REQ_IDLE;
+
+	  direct_start[0] <= 32'd0;
+	  direct_start[1] <= 32'd0;
+	  direct_start[2] <= 32'd0;
+	  direct_start[3] <= 32'd0;
+	  direct_start[4] <= 32'd0;
+	  direct_start[5] <= 32'd0;
+	  direct_start[6] <= 32'd0;
+	  direct_start[7] <= 32'd0;
    end else begin
       image_mounted <= 8'b00000000;
 

@@ -1,0 +1,82 @@
+// companion.cst - Physical pin constraints for Tang Nano 20K companion bridge
+
+// 27 MHz Clock
+IO_LOC "clk" 4;
+IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+
+// Buttons
+IO_LOC "reset" 87;
+IO_PORT "reset" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC "user" 88;
+IO_PORT "user" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+// On-board LEDs
+IO_LOC "leds_n[0]" 15;
+IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "leds_n[1]" 16;
+IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "leds_n[2]" 17;
+IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "leds_n[3]" 18;
+IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "leds_n[4]" 19;
+IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "leds_n[5]" 20;
+IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+
+// On-board WS2812 RGB LED
+IO_LOC "ws2812" 79;
+IO_PORT "ws2812" DRIVE=8 IO_TYPE=LVCMOS33;
+
+// Physical MicroSD Card Slot
+IO_LOC "sd_clk" 83;
+IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_cmd" 82;
+IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[0]" 84;
+IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[1]" 85;
+IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[2]" 80;
+IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[3]" 81;
+IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+// On-board BL616 MCU (FPGA-Companion)
+IO_LOC "spi_csn" 86;
+IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_sclk" 13;
+IO_PORT "spi_sclk" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_dat" 76;
+IO_PORT "spi_dat" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_dir" 75;
+IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+
+// USB-C debug UART
+IO_LOC "uart_tx" 69;
+IO_PORT "uart_tx" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "uart_rx" 70;
+IO_PORT "uart_rx" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+// =========================================================================
+// Arria V Host Interconnect (Terasic P0033 Header J2)
+// =========================================================================
+// Pin 27 -> P0033 Header J2 Pin 3 (sd_sck)
+IO_LOC "host_sd_sck" 27;
+IO_PORT "host_sd_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+// Pin 28 -> P0033 Header J2 Pin 4 (sd_mosi)
+IO_LOC "host_sd_mosi" 28;
+IO_PORT "host_sd_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+// Pin 25 -> P0033 Header J2 Pin 5 (sd_miso via 220R series resistor)
+IO_LOC "host_sd_miso" 25;
+IO_PORT "host_sd_miso" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+
+// Pin 26 -> P0033 Header J2 Pin 6 (sd_cs_n)
+IO_LOC "host_sd_cs_n" 26;
+IO_PORT "host_sd_cs_n" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+// Pin 29 -> P0033 Header J2 Pin 1 (uart_rx via 220R series resistor)
+IO_LOC "host_uart_tx" 29;
+IO_PORT "host_uart_tx" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
