@@ -209,8 +209,10 @@ wire [7:0]  sdc_data_read;
 wire [7:0]  sdc_data_write;
 wire        sdc_data_read_en;
 
-wire [31:0] sdc_image_size;
+wire [63:0] sdc_image_size;
 wire [7:0]  sdc_image_mounted;
+wire        sdc_card_ready;
+reg         sdc_reinit;
 
 sd_card #(
     .CLK_DIV(3'd1) // ~6.75 MHz SD clock from 27 MHz
@@ -244,7 +246,10 @@ sd_card #(
 
     .outen        (sdc_data_read_en),
     .outaddr      (sdc_addr),
-    .outbyte      (sdc_data_read)
+    .outbyte      (sdc_data_read),
+
+    .card_ready   (sdc_card_ready),
+    .reinit       (sdc_reinit)
 );
 
 // =========================================================================
@@ -278,6 +283,8 @@ assign sdc_data_write = backend_ram_dout;
 // =========================================================================
 // SPI Mode 0 SD Card Emulator (Arria V Host Interface)
 // =========================================================================
+wire        emu_cmd0_pulse;
+
 wire        emu_sector_rd_req;
 wire [31:0] emu_sector_rd_lba;
 reg         emu_sector_rd_done;
@@ -286,13 +293,21 @@ wire        emu_sector_wr_req;
 wire [31:0] emu_sector_wr_lba;
 reg         emu_sector_wr_done;
 
-// FSM coordinating between emulator requests and sd_card.v
-assign sdc_lba = emu_sector_rd_req ? emu_sector_rd_lba : emu_sector_wr_lba;
+reg  [31:0] be_lba;
+assign sdc_lba = be_lba;
 
-typedef enum logic [1:0] {
+// FSM coordinating between emulator requests and sd_card.v
+// Uses explicit START (holds rstart/wstart until sdc_busy so mcu_sdc_strobe
+// can never drop a request) and WAIT_CLR (waits for emu_sector_*_req to
+// deassert before returning to BE_IDLE, preventing phantom double-reads).
+typedef enum logic [2:0] {
     BE_IDLE,
+    BE_RD_START,
     BE_READING,
-    BE_WRITING
+    BE_RD_WAIT_CLR,
+    BE_WR_START,
+    BE_WRITING,
+    BE_WR_WAIT_CLR
 } be_state_t;
 
 be_state_t be_state;
@@ -300,39 +315,97 @@ be_state_t be_state;
 always_ff @(posedge clk_sys or negedge rst_n) begin
     if (!rst_n) begin
         be_state           <= BE_IDLE;
+        be_lba             <= 32'd0;
         sdc_rd             <= 1'b0;
         sdc_wr             <= 1'b0;
+        sdc_reinit         <= 1'b0;
         emu_sector_rd_done <= 1'b0;
         emu_sector_wr_done <= 1'b0;
     end else begin
-        sdc_rd             <= 1'b0;
-        sdc_wr             <= 1'b0;
+        sdc_reinit         <= 1'b0;
         emu_sector_rd_done <= 1'b0;
         emu_sector_wr_done <= 1'b0;
 
         case (be_state)
             BE_IDLE: begin
-                if (emu_sector_rd_req) begin
+                sdc_rd <= 1'b0;
+                sdc_wr <= 1'b0;
+                if (emu_cmd0_pulse) begin
+                    // Host sent CMD0 (e.g. Arria V reprogram/reset): kick fast
+                    // soft re-init so any hot-swapped MicroSD card recovers
+                    // cleanly before ACMD41 completes.
+                    sdc_reinit <= 1'b1;
+                end else if (emu_sector_rd_req) begin
+                    be_lba   <= emu_sector_rd_lba;
                     sdc_rd   <= 1'b1;
-                    be_state <= BE_READING;
+                    be_state <= BE_RD_START;
                 end else if (emu_sector_wr_req) begin
+                    be_lba   <= emu_sector_wr_lba;
                     sdc_wr   <= 1'b1;
-                    be_state <= BE_WRITING;
+                    be_state <= BE_WR_START;
+                end
+            end
+
+            BE_RD_START: begin
+                if (sdc_done) begin
+                    sdc_rd             <= 1'b0;
+                    emu_sector_rd_done <= 1'b1;
+                    be_state           <= BE_RD_WAIT_CLR;
+                end else if (sdc_busy) begin
+                    sdc_rd   <= 1'b0;
+                    be_state <= BE_READING;
+                end else begin
+                    sdc_rd   <= 1'b1;
                 end
             end
 
             BE_READING: begin
+                sdc_rd <= 1'b0;
                 if (sdc_done) begin
                     emu_sector_rd_done <= 1'b1;
-                    be_state           <= BE_IDLE;
+                    be_state           <= BE_RD_WAIT_CLR;
+                end
+            end
+
+            BE_RD_WAIT_CLR: begin
+                sdc_rd <= 1'b0;
+                if (!emu_sector_rd_req) begin
+                    be_state <= BE_IDLE;
+                end
+            end
+
+            BE_WR_START: begin
+                if (sdc_done) begin
+                    sdc_wr             <= 1'b0;
+                    emu_sector_wr_done <= 1'b1;
+                    be_state           <= BE_WR_WAIT_CLR;
+                end else if (sdc_busy) begin
+                    sdc_wr   <= 1'b0;
+                    be_state <= BE_WRITING;
+                end else begin
+                    sdc_wr   <= 1'b1;
                 end
             end
 
             BE_WRITING: begin
+                sdc_wr <= 1'b0;
                 if (sdc_done) begin
                     emu_sector_wr_done <= 1'b1;
-                    be_state           <= BE_IDLE;
+                    be_state           <= BE_WR_WAIT_CLR;
                 end
+            end
+
+            BE_WR_WAIT_CLR: begin
+                sdc_wr <= 1'b0;
+                if (!emu_sector_wr_req) begin
+                    be_state <= BE_IDLE;
+                end
+            end
+
+            default: begin
+                sdc_rd   <= 1'b0;
+                sdc_wr   <= 1'b0;
+                be_state <= BE_IDLE;
             end
         endcase
     end
@@ -348,7 +421,8 @@ sd_spi_emulator emu_inst (
     .sd_cs_n        (host_sd_cs_n),
     .sd_miso        (host_sd_miso),
 
-    .card_ready     (1'b1), // Storage backend initialized
+    .card_ready     (sdc_card_ready),
+    .cmd0_pulse     (emu_cmd0_pulse),
 
     .sector_rd_req  (emu_sector_rd_req),
     .sector_rd_lba  (emu_sector_rd_lba),
@@ -406,7 +480,7 @@ wire hid_activity = (kbd_led_timer != 22'd0) || (mouse_led_timer != 22'd0) || hi
 
 assign leds_n[0] = ~rst_n;                  // LED 0: Power / reset ok
 assign leds_n[1] = ~mcu_active;             // LED 1: BL616 MCU active (turned ON once MCU handshakes)
-assign leds_n[2] = host_sd_cs_n;            // LED 2: Host SPI Active (CS low)
+assign leds_n[2] = sdc_card_ready ? host_sd_cs_n : heartbeat_cnt[20]; // LED 2: Host SPI Active (blinks during SD re-init)
 assign leds_n[3] = ~(be_state != BE_IDLE);  // LED 3: Backend SD active
 assign leds_n[4] = ~hid_activity;           // LED 4: HID activity (150ms visible pulse on keypress/mouse)
 assign leds_n[5] = heartbeat_cnt[23];       // LED 5: Heartbeat (~1.6 Hz)

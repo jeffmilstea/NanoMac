@@ -40,6 +40,7 @@ module hid (
 );
 
 reg mouse_btn;
+reg mouse_btn_changed;
 reg [1:0] mouse_x;
 reg [1:0] mouse_y;
 
@@ -79,8 +80,17 @@ always @(posedge clk) begin
       kbd_strobe <= 1'b0;
       kbd_data_in <= 8'h00;      
       mouse_btn <= 1'b0;
+      mouse_btn_changed <= 1'b0;
       mouse_x_cnt <= 8'd0;
       mouse_y_cnt <= 8'd0;
+      adb_kbd_valid <= 1'b0;
+      adb_kbd_break <= 1'b0;
+      adb_kbd_usb_code <= 7'd0;
+      adb_mouse_btn_valid <= 1'b0;
+      adb_mouse_btn_state <= 1'b0;
+      adb_mouse_move_valid <= 1'b0;
+      adb_mouse_dx <= 8'd0;
+      adb_mouse_dy <= 8'd0;
    end else begin
       db9_portD <= db9_port;
       db9_portD2 <= db9_portD;
@@ -137,10 +147,8 @@ always @(posedge clk) begin
             if(command == 8'd2) begin
                 if(state == 4'd0) begin
                     mouse_btn <= data_in[0];
-                    if(mouse_btn != data_in[0]) begin
-                        adb_mouse_btn_valid <= 1'b1;
-                        adb_mouse_btn_state <= data_in[0];
-                    end
+                    adb_mouse_btn_state <= data_in[0];
+                    mouse_btn_changed <= (mouse_btn != data_in[0]);
                 end
                 if(state == 4'd1) begin
                     mouse_x_cnt <= mouse_x_cnt + data_in;
@@ -149,8 +157,13 @@ always @(posedge clk) begin
                 if(state == 4'd2) begin
                     mouse_y_cnt <= mouse_y_cnt + data_in;
                     adb_mouse_dy <= data_in;
+                    mouse_btn_changed <= 1'b0;
                     if(adb_mouse_dx != 8'h00 || data_in != 8'h00) begin
                         adb_mouse_move_valid <= 1'b1;
+                        if(mouse_btn_changed)
+                            adb_mouse_btn_valid <= 1'b1;
+                    end else if(mouse_btn_changed) begin
+                        adb_mouse_btn_valid <= 1'b1;
                     end
                 end
             end

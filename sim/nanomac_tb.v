@@ -154,7 +154,9 @@ sd_card #(
     .inbyte(sdc_data_out),
     .outen(sdc_data_en),    // when outen=1, a byte of sector content is read out from outbyte
     .outaddr(sdc_addr),     // outaddr from 0 to 511, because the sector size is 512
-    .outbyte(sdc_data_in)   // a byte of sector content
+    .outbyte(sdc_data_in),  // a byte of sector content
+    .card_ready(),
+    .reinit(1'b0)
 );
 
 macplus macplus (

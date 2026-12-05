@@ -29,6 +29,8 @@ module sd_rw # (
     // show card status
     output wire [ 3:0] card_stat, // show the sdcard initialize status
     output reg [ 1:0]  card_type, // 0=UNKNOWN    , 1=SDv1    , 2=SDv2  , 3=SDHCv2
+    output wire        card_ready,// 1 when physical SD card is initialized
+    input  wire        reinit,    // 1-cycle pulse to trigger soft re-initialization
     // user read sector command interface (sync with clk)
     input wire	       rstart, 
     input wire	       wstart, 
@@ -63,6 +65,13 @@ localparam [1:0] UNKNOWN = 2'd0,      // SD card type
 
 localparam [15:0] FASTCLKDIV = CLK_DIV;
 localparam [15:0] SLOWCLKDIV = (FASTCLKDIV+1) * (SIMULATE ? 16'd5 : 16'd48);
+localparam [15:0] CMD0_PRECNT_COLD  = SIMULATE ? 16'd512 : 16'd64000;
+localparam [15:0] CMD0_PRECNT_SOFT  = SIMULATE ? 16'd128 : 16'd1024;
+localparam [15:0] CMD16_PRECNT_COLD = SIMULATE ? 16'd512 : 16'd64000;
+localparam [15:0] CMD16_PRECNT_SOFT = SIMULATE ? 16'd128 : 16'd1024;
+localparam [31:0] RWAIT_TIMEOUT     = SIMULATE ? 32'd2000 : 32'd1000000;
+localparam [31:0] WWAIT_TIMEOUT     = SIMULATE ? 32'd2000 : 32'd1000000;
+localparam [31:0] WACK_TIMEOUT      = SIMULATE ? 32'd2000 : 32'd10000000;
 
 reg        start  = 1'b0;
 reg [15:0] precnt = 0;
@@ -74,9 +83,12 @@ reg [31:0] sectoraddr = 0;
 wire       busy, done, timeout, syntaxe;
 wire[31:0] resparg;
 
-reg        sdv1_maybe = 1'b0;
-reg [ 2:0] cmd8_cnt   = 0;
-reg [15:0] rca = 0;
+reg        sdv1_maybe   = 1'b0;
+reg [ 2:0] cmd8_cnt     = 0;
+reg [15:0] rca          = 0;
+reg [ 3:0] retry_cnt    = 0;
+reg        soft_reinit  = 1'b0;
+reg        reinit_pend  = 1'b0;
 
 localparam [3:0] CMD0      = 4'd0,
                  CMD8      = 4'd1,   // interface condition commands
@@ -122,7 +134,10 @@ reg [3:0] wack;
 assign     rbusy  = (sdcmd_stat != READY) ;
 assign     rdone  = ((sdcmd_stat == READING) || (sdcmd_stat == WRITING)) && (sddat_stat==DONE);
 
-assign card_stat = sdcmd_stat;
+assign card_stat  = sdcmd_stat;
+assign card_ready = (sdcmd_stat == READY)   ||
+                    (sdcmd_stat == CMD17)   || (sdcmd_stat == READING) ||
+                    (sdcmd_stat == CMD24)   || (sdcmd_stat == WRITING);
 
 function  [15:0] CalcCrc16;
     input [15:0] crc;
@@ -172,6 +187,21 @@ begin
 end
 endtask
 
+task do_soft_reset;
+begin
+    set_cmd(0, 0, 0, 0);
+    clkdiv      <= SLOWCLKDIV;
+    rca         <= 16'd0;
+    sdv1_maybe  <= 1'b0;
+    card_type   <= UNKNOWN;
+    sdcmd_stat  <= CMD0;
+    cmd8_cnt    <= 3'd0;
+    retry_cnt   <= 4'd0;
+    soft_reinit <= 1'b1;
+    reinit_pend <= 1'b0;
+end
+endtask
+
 always @ (posedge clk or negedge rstn)
     if(~rstn) begin
         set_cmd(0,0,0,0);
@@ -182,22 +212,36 @@ always @ (posedge clk or negedge rstn)
         card_type   <= UNKNOWN;
         sdcmd_stat  <= CMD0;
         cmd8_cnt    <= 0;
+        retry_cnt   <= 4'd0;
+        soft_reinit <= 1'b0;
+        reinit_pend <= 1'b0;
     end else begin
         set_cmd(0,0,0,0);
-        if(sdcmd_stat == READING || sdcmd_stat == WRITING) begin
-	    // the question is: Do we also want to retry a failed
-	    // write? If this happens repeatedly it may wear out the
-	    // SD card. So for now i'd say: No retry on write!	   
+        if (reinit) begin
+            reinit_pend <= 1'b1;
+        end
+
+        if (reinit_pend && ~busy && (sdcmd_stat != READING) && (sdcmd_stat != WRITING)) begin
+            do_soft_reset();
+        end else if(sdcmd_stat == READING || sdcmd_stat == WRITING) begin
             if(sddat_stat==RTIMEOUT) begin
-                set_cmd(1, 96, 17, sectoraddr);   // retry read
-                sdcmd_stat <= CMD17;
-            end else if(sddat_stat==DONE)
+                if (retry_cnt >= 4'd3) begin
+                    // Card likely hot-swapped or unresponsive: self-reset & re-init
+                    do_soft_reset();
+                end else begin
+                    retry_cnt  <= retry_cnt + 4'd1;
+                    sdcmd_stat <= CMD17;
+                end
+            end else if(sddat_stat==DONE) begin
+                retry_cnt  <= 4'd0;
                 sdcmd_stat <= READY;
-            else if(sddat_stat==WERR)             // don't retry write
-                sdcmd_stat <= READY;
+            end else if(sddat_stat==WERR) begin
+                // Write error/timeout: self-reset to recover from hot-swap
+                do_soft_reset();
+            end
         end else if(~busy) begin
             case(sdcmd_stat)
-                CMD0    :   set_cmd(1, (SIMULATE?512:64000),  0,  'h00000000);
+                CMD0    :   set_cmd(1, (soft_reinit ? CMD0_PRECNT_SOFT : CMD0_PRECNT_COLD),  0, 'h00000000);
                 CMD8    :   set_cmd(1,                 512 ,  8,  'h000001aa);
                 CMD55_41:   set_cmd(1,                 512 , 55,  'h00000000);
                 ACMD41  :   set_cmd(1,                 256 , 41,  'h40100000);
@@ -206,59 +250,126 @@ always @ (posedge clk or negedge rstn)
                 CMD7    :   set_cmd(1,                 256 ,  7, {rca,16'h0});
                 CMD55_6 :   set_cmd(1,                 256 , 55, {rca,16'h0});
                 ACMD6   :   set_cmd(1,                 256 ,  6,  'h00000002);
-                CMD16   :   set_cmd(1, (SIMULATE?512:64000), 16,  'h00000200);
+                CMD16   :   set_cmd(1, (soft_reinit ? CMD16_PRECNT_SOFT : CMD16_PRECNT_COLD), 16, 'h00000200);
                 READY   :   if(rstart || wstart) begin 
                                 set_cmd(1, 96, rstart?17:24, (card_type==SDHCv2) ? sector : (sector<<9) );
                                 sectoraddr <= (card_type==SDHCv2) ? sector : (sector<<9);
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= rstart?CMD17:CMD24;
-		            end
+                            end
+                CMD17   :   set_cmd(1, 128, 17, sectoraddr);
+                CMD24   :   set_cmd(1, 128, 24, sectoraddr);
+                default :   ;
             endcase
         end else if(done) begin
             case(sdcmd_stat)
-                CMD0    :   sdcmd_stat <= CMD8;
+                CMD0    :   begin
+                                retry_cnt  <= 4'd0;
+                                sdcmd_stat <= CMD8;
+                            end
                 CMD8    :   if(~timeout && ~syntaxe && resparg[7:0]==8'haa) begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= CMD55_41;
                             end else if(timeout) begin
                                 cmd8_cnt <= cmd8_cnt + 3'd1;
                                 if (cmd8_cnt == 3'b111) begin
                                     sdv1_maybe <= 1'b1;
+                                    retry_cnt  <= 4'd0;
                                     sdcmd_stat <= CMD55_41;
                                 end
                             end
-                CMD55_41:   if(~timeout && ~syntaxe)
+                CMD55_41:   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= ACMD41;
-                ACMD41  :   if(~timeout && ~syntaxe && resparg[31]) begin
-                                card_type <= sdv1_maybe ? SDv1 : (resparg[30] ? SDHCv2 : SDv2);
-                                sdcmd_stat <= CMD2;
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
                             end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
+                ACMD41  :   if(~timeout && ~syntaxe && resparg[31]) begin
+                                card_type  <= sdv1_maybe ? SDv1 : (resparg[30] ? SDHCv2 : SDv2);
+                                retry_cnt  <= 4'd0;
+                                sdcmd_stat <= CMD2;
+                            end else if (timeout || syntaxe) begin
+                                if (retry_cnt >= 4'd7) begin
+                                    do_soft_reset();
+                                end else begin
+                                    retry_cnt  <= retry_cnt + 4'd1;
+                                    sdcmd_stat <= CMD55_41;
+                                end
+                            end else begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= CMD55_41;
                             end
-                CMD2    :   if(~timeout && ~syntaxe)
+                CMD2    :   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= CMD3;
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
                 CMD3    :   if(~timeout && ~syntaxe) begin
-                                rca <= resparg[31:16];
+                                rca        <= resparg[31:16];
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= CMD7;
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
                             end
                 CMD7    :   if(~timeout && ~syntaxe) begin
-                                clkdiv  <= FASTCLKDIV;
+                                clkdiv     <= FASTCLKDIV;
+                                retry_cnt  <= 4'd0;
+                                sdcmd_stat <= CMD55_6;
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
+                CMD55_6 :   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
+                                sdcmd_stat <= ACMD6;
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
+                ACMD6   :   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
+                                sdcmd_stat <= CMD16;
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt  <= retry_cnt + 4'd1;
                                 sdcmd_stat <= CMD55_6;
                             end
-                CMD55_6:   if(~timeout && ~syntaxe)
-                                sdcmd_stat <= ACMD6;
-                ACMD6   :   if(~timeout && ~syntaxe)
-                                sdcmd_stat <= CMD16;
-                            else
-                                sdcmd_stat <= CMD55_6;
-                CMD16   :   if(~timeout && ~syntaxe)
+                CMD16   :   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= READY;
-                CMD24   :   if(~timeout && ~syntaxe)
+                            end else if (retry_cnt >= 4'd7) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
+                CMD24   :   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= WRITING;
-                CMD17   :   if(~timeout && ~syntaxe)
+                            end else if (retry_cnt >= 4'd3) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
+                CMD17   :   if(~timeout && ~syntaxe) begin
+                                retry_cnt  <= 4'd0;
                                 sdcmd_stat <= READING;
-                            else
-                                set_cmd(1, 128, 17, sectoraddr);   // retry
+                            end else if (retry_cnt >= 4'd3) begin
+                                do_soft_reset();
+                            end else begin
+                                retry_cnt <= retry_cnt + 4'd1;
+                            end
                 default :
-		  ;	      
+                  ;
             endcase
         end
     end
@@ -308,7 +419,7 @@ always @ (posedge clk or negedge rstn)
 			  // enough to wait for DAT result, here, we
 			  // set timeout to 1000000 clock cycles =
 			  // 80ms (when SDCLK=12.5MHz)
-                          if(ridx > 1000000) sddat_stat <= RTIMEOUT;
+                          if(ridx > RWAIT_TIMEOUT) sddat_stat <= RTIMEOUT;
                           ridx   <= ridx + 1;
 		       end
                     end
@@ -363,7 +474,7 @@ always @ (posedge clk or negedge rstn)
 		   if(sddatin[0] == 0) begin
 		      sddat_stat <= WACK;
                       ridx   <= 0; 
-		   end else if(ridx > 10000000) begin
+		   end else if(ridx > WACK_TIMEOUT) begin
 		      sddat_stat <= WERR;   // write timeout
 		      ridx   <= 0; 
 		   end else begin
@@ -390,7 +501,7 @@ always @ (posedge clk or negedge rstn)
 		   if(sddatin[0] == 1) begin
 		      sddat_stat <= RTAIL;
                       ridx   <= 0; 
-		   end else if(ridx > 1000000) begin
+		   end else if(ridx > WWAIT_TIMEOUT) begin
 		      sddat_stat <= WERR;   // busy timeout
 		      ridx   <= 0; 
 		   end else begin

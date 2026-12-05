@@ -61,7 +61,11 @@ module sd_card # (
                                // is read out from outbyte
 	output [8:0]	  outaddr, // outaddr from 0 to 511, because the
                                // sector size is 512
-	output [7:0]	  outbyte  // a byte of sector content
+	output [7:0]	  outbyte, // a byte of sector content
+
+    // physical SD card status & soft re-init control
+    output            card_ready,
+    input             reinit
 );
 
 wire [3:0] card_stat;  // show the sdcard initialize status
@@ -509,6 +513,9 @@ always @(posedge clk) begin
    end
 end
    
+// Only forward external reinit when no MCU transfer is in flight
+wire reinit_int = reinit && (mcu_request == MCU_REQ_IDLE);
+
 sd_rw #(.CLK_DIV(CLK_DIV), .SIMULATE(SIMULATE)) sd_rw (
    // rstn active-low, 1:working, 0:reset
    .rstn(rstn),
@@ -524,6 +531,8 @@ sd_rw #(.CLK_DIV(CLK_DIV), .SIMULATE(SIMULATE)) sd_rw (
 							       
    .card_stat(card_stat),
    .card_type(card_type),
+   .card_ready(card_ready),
+   .reinit(reinit_int),
 
    // lsector is the translated rsector into the file on the FAT fs
    .rstart( rstart_int ), 

@@ -420,7 +420,9 @@ sd_card #(
     // sector data output interface (sync with clk)
     .outen(sdc_data_read_en), // a byte of sector content is read out from outbyte
     .outaddr(sdc_addr),       // outaddr from 0 to 511, because the sector size is 512
-    .outbyte(sdc_data_read)   // a byte of sector content
+    .outbyte(sdc_data_read),  // a byte of sector content
+    .card_ready(),
+    .reinit(1'b0)
 );
 
 // mac plus bw video

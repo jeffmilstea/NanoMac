@@ -75,20 +75,21 @@ The `macqd700-soc-companion` bitstream has been updated with two critical featur
 ---
 
 ### C. USB HID $\rightarrow$ ADB Packet Stream Protocol
-The companion streams ADB packets across **Tang Nano Pin 29 $\rightarrow 220\ \Omega \rightarrow$ P0033 Header J2 Pin 1** (`PIN_C2`, net `uart_rx` on Arria V) at **115,200 baud, 8N1**:
+The companion streams ADB packets across **Tang Nano Pin 29 $\rightarrow 220\ \Omega \rightarrow$ P0033 Header J2 Pin 1** (`PIN_C2`, net `uart_rx` on Arria V) at **115,200 baud, 8N1** (all 3 bytes transmitted contiguously with $< 0.5\text{ ms}$ inter-byte gap):
 
 1. **Keyboard Events** (3 bytes):
    * Byte 0: `0x01` (Keyboard Event Tag)
-   * Byte 1: `[7:0]` Mac ADB keycode (`0x00`–`0x7F`, bit 7: 0 = Key Pressed / Make, 1 = Key Released / Break)
+   * Byte 1: `[7:0]` Mac ADB keycode (`0x00`–`0x7F`, bit 7: `0` = Key Pressed / Make, `1` = Key Released / Break)
    * Byte 2: `0x00` (Padding / Terminator)
-2. **Mouse Button Events** (3 bytes):
-   * Byte 0: `0x02` (Mouse Button Tag)
-   * Byte 1: `[0:0]` Button state (1 = Pressed, 0 = Released)
+2. **Mouse Motion Events** (3 bytes — atomically carries current primary button state in bit 7):
+   * Byte 0: `0x02` (Mouse Motion, left button UP / released) or `0x82` (Mouse Motion, left button DOWN / pressed)
+   * Byte 1: Signed 8-bit relative X displacement ($\Delta X$: `+` right, `-` left)
+   * Byte 2: Signed 8-bit relative Y displacement ($\Delta Y$: `+` down, `-` up)
+   * *(Not emitted when $\Delta X = 0$ and $\Delta Y = 0$ to avoid redundant ADB SRQ traffic.)*
+3. **Mouse Button-Only Events** (3 bytes — standalone transition when $\Delta X = 0$ and $\Delta Y = 0$):
+   * Byte 0: `0x03` (Mouse Button Tag)
+   * Byte 1: `[0:0]` Button state (`0x01` = Pressed / Down, `0x00` = Released / Up)
    * Byte 2: `0x00` (Padding)
-3. **Mouse Motion Events** (3 bytes):
-   * Byte 0: `0x03` (Mouse Motion Tag)
-   * Byte 1: Signed 8-bit relative X displacement ($\Delta X$)
-   * Byte 2: Signed 8-bit relative Y displacement ($\Delta Y$)
 
 ---
 
